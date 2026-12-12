@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Runevault</title>
+<meta name="claude:search" content="Runevault is a small encoder and decoder that turns text into runic characters and back. You type a secret passphrase and a message, and it encrypts it with AES-256-GCM entirely in your browser. It has Encode and Decode tabs, a dark theme and a copy button.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f3ec;--card:#fffdf8;--ink:#2b2418;--mute:#7a6f5c;--line:#d9d0bd;--accent:#8a4b12;--accent-ink:#fff;--field:#fff;--err:#a12a2a;--ok:#2d6a3a;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15120d;--card:#1e1a13;--ink:#f0e9d8;--mute:#a39880;--line:#3a3325;--accent:#e0a35a;--accent-ink:#1a1308;--field:#14110c;--err:#ff8a8a;--ok:#8fd19e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#15120d;--card:#1e1a13;--ink:#f0e9d8;--mute:#a39880;--line:#3a3325;--accent:#e0a35a;--accent-ink:#1a1308;--field:#14110c;--err:#ff8a8a;--ok:#8fd19e;color-scheme:dark}
+*,*:before,*:after{box-sizing:inherit}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Georgia,"Times New Roman",serif;line-height:1.5}
+main{max-width:560px;margin:0 auto;padding:124px 16px 40px}
+h1{font-size:1.7rem;margin:8px 0 4px;letter-spacing:.02em}
+.sub{color:var(--mute);margin:0 0 18px;font-size:.95rem}
+.tabs{display:flex;gap:6px;margin-bottom:14px}
+.tab{flex:1;padding:11px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;font:inherit;cursor:pointer}
+.tab[aria-selected="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+label{display:block;font-size:.85rem;color:var(--mute);margin:12px 0 6px}
+label:first-child{margin-top:0}
+.row{display:flex;gap:8px}
+input,textarea{width:100%;font:inherit;font-size:16px;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:10px;padding:11px}
+textarea{min-height:110px;resize:vertical}
+#out{font-size:1.15rem;word-break:break-all;min-height:110px}
+input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button{font:inherit;cursor:pointer}
+.small{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:0 14px;white-space:nowrap}
+.go{width:100%;margin-top:16px;padding:13px;border:0;border-radius:10px;background:var(--accent);color:var(--accent-ink);font-weight:bold}
+.go:disabled{opacity:.6;cursor:wait}
+#msg{min-height:1.4em;margin:10px 0 0;font-size:.9rem}
+.err{color:var(--err)}.ok{color:var(--ok)}
+.note{color:var(--mute);font-size:.82rem;margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+<h1>ᚱᚢᚾᛖ Runevault</h1>
+<p class="sub">Turn a password into runes, and back again. Everything runs in your browser.</p>
+<div class="tabs" role="tablist">
+<button class="tab" id="tEnc" role="tab" aria-selected="true">Encode</button>
+<button class="tab" id="tDec" role="tab" aria-selected="false">Decode</button>
+</div>
+<div class="card">
+<label for="pass">Secret passphrase</label>
+<div class="row">
+<input id="pass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+<button class="small" id="show" type="button">Show</button>
+</div>
+<label for="inp" id="inLabel">Password to encode</label>
+<textarea id="inp" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+<button class="go" id="go" type="button">Encode to runes</button>
+<p id="msg" role="status"></p>
+<label for="out">Result</label>
+<textarea id="out" readonly></textarea>
+<div class="row" style="margin-top:10px">
+<button class="small" id="copy" type="button" style="padding:11px 14px">Copy result</button>
+</div>
+</div>
+<p class="note">Each rune message is encrypted with AES-256-GCM, using a key derived from your passphrase (PBKDF2, 600,000 rounds) and a fresh random salt. Encoding the same password twice gives different runes. The passphrase is the only secret: if you lose it, the runes cannot be recovered.</p>
+</main>
+<script>
+(function(){
+"use strict";
+var $=function(id){return document.getElementById(id)};
+var mode="enc",busy=false;
+var BASE=0x16A0; // 64 consecutive runic letters: U+16A0 to U+16DF
+var B64="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+var toRune={},fromRune={};
+for(var i=0;i<64;i++){var r=String.fromCharCode(BASE+i);toRune[B64[i]]=r;fromRune[r]=B64[i];}
+var enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true});
+
+function setMsg(t,c){var m=$("msg");m.textContent=t||"";m.className=c||"";}
+function bytesToRunes(b){
+ var s="";for(var i=0;i<b.length;i++)s+=String.fromCharCode(b[i]);
+ var b64=btoa(s).replace(/=+$/,"");
+ var out="";for(var j=0;j<b64.length;j++)out+=toRune[b64[j]];
+ return out;
+}
+function runesToBytes(t){
+ t=t.replace(/\s+/g,"");
+ if(!t)throw new Error("empty");
+ var b64="";
+ for(var i=0;i<t.length;i++){var c=fromRune[t[i]];if(!c)throw new Error("bad");b64+=c;}
+ if(b64.length%4===1)throw new Error("bad");
+ while(b64.length%4)b64+="=";
+ var s=atob(b64),b=new Uint8Array(s.length);
+ for(var k=0;k<s.length;k++)b[k]=s.charCodeAt(k);
+ return b;
+}
+async function deriveKey(pass,salt){
+ var base=await crypto.subtle.importKey("raw",enc.encode(pass),"PBKDF2",false,["deriveKey"]);
+ return crypto.subtle.deriveKey({name:"PBKDF2",salt:salt,iterations:600000,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+}
+async function encode(pass,text){
+ var salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+ var key=await deriveKey(pass,salt);
+ var ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv:iv},key,enc.encode(text)));
+ var all=new Uint8Array(28+ct.length);all.set(salt,0);all.set(iv,16);all.set(ct,28);
+ return bytesToRunes(all);
+}
+async function decode(pass,runes){
+ var all=runesToBytes(runes);
+ if(all.length<45)throw new Error("bad");
+ var key=await deriveKey(pass,all.slice(0,16));
+ var pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:all.slice(16,28)},key,all.slice(28));
+ return dec.decode(pt);
+}
+function setMode(m){
+ mode=m;
+ $("tEnc").setAttribute("aria-selected",m==="enc");
+ $("tDec").setAttribute("aria-selected",m==="dec");
+ $("inLabel").textContent=m==="enc"?"Password to encode":"Runes to decode";
+ $("go").textContent=m==="enc"?"Encode to runes":"Decode to text";
+ $("inp").value="";$("out").value="";setMsg("");
+}
+async function run(){
+ if(busy)return;
+ var pass=$("pass").value,val=$("inp").value;
+ $("out").value="";
+ if(!pass){setMsg("Enter a passphrase first.","err");return;}
+ if(!val.trim()){setMsg(mode==="enc"?"Enter something to encode.":"Paste the runes to decode.","err");return;}
+ if(!window.crypto||!crypto.subtle){setMsg("This browser doesn’t support secure encryption here.","err");return;}
+ busy=true;$("go").disabled=true;setMsg("Working…");
+ await new Promise(function(r){setTimeout(r,30)});
+ try{
+  if(mode==="enc"){$("out").value=await encode(pass,val);setMsg("Encoded.","ok");}
+  else{$("out").value=await decode(pass,val);setMsg("Decoded.","ok");}
+ }catch(e){
+  setMsg(mode==="enc"?"Something went wrong while encoding.":"Couldn’t decode: wrong passphrase, or the runes were changed or cut off.","err");
+ }
+ busy=false;$("go").disabled=false;
+}
+$("tEnc").onclick=function(){setMode("enc")};
+$("tDec").onclick=function(){setMode("dec")};
+$("go").onclick=run;
+$("show").onclick=function(){
+ var p=$("pass"),h=p.type==="password";
+ p.type=h?"text":"password";$("show").textContent=h?"Hide":"Show";
+};
+$("copy").onclick=async function(){
+ var o=$("out");if(!o.value){setMsg("Nothing to copy yet.","err");return;}
+ var done=false;
+ try{await navigator.clipboard.writeText(o.value);done=true;}catch(e){}
+ if(!done){try{o.focus();o.select();o.setSelectionRange(0,o.value.length);done=document.execCommand("copy");}catch(e){}}
+ setMsg(done?"Copied.":"Select the result and copy it manually.",done?"ok":"err");
+};
+})();
+</script>
+</body>
+</html>
